@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import { execFile } from 'node:child_process'
-import keytar from 'keytar'
+import { createStorage } from './storage-backend.mjs'
 
 const SERVICE = 'openclaw.sequence-ecosystem'
 
@@ -33,15 +33,16 @@ function statePathFor(walletName) {
 }
 
 export async function syncStateFromKeychain({ walletName, chainId }) {
+  const storage = await createStorage()
   const passphrase = requireEnv('DAPP_CLIENT_CLI_PASSPHRASE')
   const statePath = statePathFor(walletName)
 
-  const walletAddress = await keytar.getPassword(SERVICE, `wallet:${walletName}`)
-  const explicitRaw = await keytar.getPassword(SERVICE, `explicitSession:${walletName}`)
-  const implicitPk = await keytar.getPassword(SERVICE, `implicitPk:${walletName}`)
-  const implicitAttRaw = await keytar.getPassword(SERVICE, `implicitAttestation:${walletName}`)
-  const implicitSigRaw = await keytar.getPassword(SERVICE, `implicitIdentitySig:${walletName}`)
-  const implicitMetaRaw = await keytar.getPassword(SERVICE, `implicitMeta:${walletName}`)
+  const walletAddress = await storage.get(`wallet:${walletName}`)
+  const explicitRaw = await storage.get(`explicitSession:${walletName}`)
+  const implicitPk = await storage.get(`implicitPk:${walletName}`)
+  const implicitAttRaw = await storage.get(`implicitAttestation:${walletName}`)
+  const implicitSigRaw = await storage.get(`implicitIdentitySig:${walletName}`)
+  const implicitMetaRaw = await storage.get(`implicitMeta:${walletName}`)
 
   if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${walletName}`)
   if (!explicitRaw) throw new Error(`Missing explicit session in Keychain: explicitSession:${walletName}`)

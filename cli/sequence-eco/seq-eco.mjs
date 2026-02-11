@@ -5,14 +5,17 @@ import path from 'node:path'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 
-import keytar from 'keytar'
 import nacl from 'tweetnacl'
 import sealedbox from 'tweetnacl-sealedbox-js'
 
 import { Network } from '@0xsequence/wallet-primitives'
 import { resolveErc20BySymbol } from './token-directory.mjs'
+import { createStorage } from './storage-backend.mjs'
 
 const SERVICE = 'openclaw.sequence-ecosystem'
+
+// Global storage instance (initialized in main())
+let storage = null
 
 function installFetchLogger() {
   const enabled = ['1', 'true', 'yes'].includes(String(process.env.SEQ_ECO_DEBUG_FETCH || '').toLowerCase())
@@ -76,7 +79,9 @@ function installFetchLogger() {
 function usage() {
   console.log(`Usage:
   seq-eco.mjs create-request --name <walletName> [--chain polygon] [--webhook] [--usdc-to <address> --usdc-amount <amount>]
-  seq-eco.mjs ingest-session --name <walletName> --rid <rid> --ciphertext '<b64url>'
+  seq-eco.mjs ingest-session --name <walletName> [--rid <rid>] --ciphertext '<b64url>|@<file>'
+    Note: --rid is optional (auto-detects from pending requests)
+          --ciphertext supports @filename syntax to read from file
 
   seq-eco.mjs wallets
   seq-eco.mjs wallet-remove --name <walletName> --yes
@@ -93,15 +98,12 @@ Env:
 - SEQUENCE_ECOSYSTEM_CONNECTOR_URL=https://<your-worker>.workers.dev
 - SEQ_ECO_DEFAULT_WEBHOOK=true (optional; make create-request use ngrok callback by default)
 - SEQUENCE_INDEXER_ACCESS_KEY=... (required for balances)
+- SEQ_ECO_STORAGE_BACKEND=auto|keychain|file (default: auto, cross-platform file storage)
+- SEQ_ECO_CREDENTIAL_FILE=<path> (default: ~/.openclaw/state/sequence-ecosystem/credentials.json)
 
-Keychain service: ${SERVICE}
-- explicitSession:<name> (full explicit session JSON)
-- sessionPk:<name> (explicit session pk)
-- implicitPk:<name>
-- implicitAttestation:<name>
-- implicitIdentitySig:<name>
-- wallet:<name>
-- chain:<name>
+Credential storage (${SERVICE}):
+- Auto-detects: keychain on macOS, file-based elsewhere
+- Stores: explicitSession, sessionPk, implicitPk, implicitAttestation, implicitIdentitySig, wallet, chain
 `)
 }
 
@@ -458,16 +460,16 @@ async function ingestSessionFromCiphertext({ name, rid, ciphertext }) {
   }
 
   const { jsonReplacers } = await import('@0xsequence/dapp-client')
-  await keytar.setPassword(SERVICE, `explicitSession:${name}`, JSON.stringify(explicitSession, jsonReplacers))
-  await keytar.setPassword(SERVICE, `sessionPk:${name}`, explicitSession.pk)
-  await keytar.setPassword(SERVICE, `implicitPk:${name}`, implicit.pk)
-  await keytar.setPassword(SERVICE, `implicitMeta:${name}`, JSON.stringify(implicitMeta, jsonReplacers))
+  await storage.set(`explicitSession:${name}`, JSON.stringify(explicitSession, jsonReplacers))
+  await storage.set(`sessionPk:${name}`, explicitSession.pk)
+  await storage.set(`implicitPk:${name}`, implicit.pk)
+  await storage.set(`implicitMeta:${name}`, JSON.stringify(implicitMeta, jsonReplacers))
 
-  await keytar.setPassword(SERVICE, `implicitAttestation:${name}`, JSON.stringify(implicit.attestation, jsonReplacers))
-  await keytar.setPassword(SERVICE, `implicitIdentitySig:${name}`, JSON.stringify(implicit.identitySignature, jsonReplacers))
+  await storage.set(`implicitAttestation:${name}`, JSON.stringify(implicit.attestation, jsonReplacers))
+  await storage.set(`implicitIdentitySig:${name}`, JSON.stringify(implicit.identitySignature, jsonReplacers))
 
-  await keytar.setPassword(SERVICE, `wallet:${name}`, walletAddress)
-  await keytar.setPassword(SERVICE, `chain:${name}`, chain)
+  await storage.set(`wallet:${name}`, walletAddress)
+  await storage.set(`chain:${name}`, chain)
 
   deletePrivateRequest(rid)
 
@@ -476,10 +478,13 @@ async function ingestSessionFromCiphertext({ name, rid, ciphertext }) {
   reg.wallets[name] = { name, chain, walletAddress, updatedAt: new Date().toISOString() }
   saveWalletsRegistry(reg)
 
-  return { walletName: name, chain, rid, walletAddress }
+  return { walletName: name, chain, chainId, rid, walletAddress }
 }
 
 async function main() {
+  // Initialize storage backend
+  storage = await createStorage()
+
   const args = process.argv.slice(2)
   const cmd = args[0]
   if (!cmd || cmd === '--help' || cmd === '-h') {
@@ -500,13 +505,13 @@ async function main() {
     if (!name) throw new Error('Missing --name')
     if (!args.includes('--yes')) throw new Error('Refusing to delete without --yes')
 
-    await keytar.deletePassword(SERVICE, `explicitSession:${name}`)
-    await keytar.deletePassword(SERVICE, `sessionPk:${name}`)
-    await keytar.deletePassword(SERVICE, `implicitPk:${name}`)
-    await keytar.deletePassword(SERVICE, `implicitAttestation:${name}`)
-    await keytar.deletePassword(SERVICE, `implicitIdentitySig:${name}`)
-    await keytar.deletePassword(SERVICE, `wallet:${name}`)
-    await keytar.deletePassword(SERVICE, `chain:${name}`)
+    await storage.delete(`explicitSession:${name}`)
+    await storage.delete(`sessionPk:${name}`)
+    await storage.delete(`implicitPk:${name}`)
+    await storage.delete(`implicitAttestation:${name}`)
+    await storage.delete(`implicitIdentitySig:${name}`)
+    await storage.delete(`wallet:${name}`)
+    await storage.delete(`chain:${name}`)
 
     const reg = loadWalletsRegistry()
     if (reg.wallets && reg.wallets[name]) {
@@ -638,32 +643,90 @@ async function main() {
   }
 
   if (cmd === 'ingest-session') {
-    const ciphertext = getArg(args, '--ciphertext')
-    const rid = getArg(args, '--rid')
-    if (!rid) throw new Error('Missing --rid')
+    let ciphertext = getArg(args, '--ciphertext')
     if (!ciphertext) throw new Error('Missing --ciphertext')
 
+    // Phase 3: Support reading ciphertext from file (@filename syntax)
+    if (ciphertext.startsWith('@')) {
+      const filePath = ciphertext.slice(1)
+      try {
+        ciphertext = fs.readFileSync(filePath, 'utf8').trim()
+      } catch (err) {
+        throw new Error(`Failed to read ciphertext from file '${filePath}': ${err.message}`)
+      }
+    }
+
+    let rid = getArg(args, '--rid')
+
+    // Phase 2: Make --rid optional (auto-detect from requests directory)
+    if (!rid) {
+      console.log('No --rid provided, attempting auto-detection...')
+      const reqDir = requestsDir()
+      if (!fs.existsSync(reqDir)) {
+        throw new Error('Missing --rid and no requests directory found. Cannot auto-detect.')
+      }
+
+      const allFiles = fs.readdirSync(reqDir).filter(f => f.endsWith('.json'))
+      if (allFiles.length === 0) {
+        throw new Error('Missing --rid and no pending requests found. Cannot auto-detect.')
+      }
+
+      // Try all requests for this wallet name
+      let found = false
+      for (const file of allFiles) {
+        const requestRid = file.replace('.json', '')
+        try {
+          const { obj } = readPrivateRequest(requestRid)
+          if (obj.walletName === name) {
+            console.log(`Found matching request: rid=${requestRid}`)
+            rid = requestRid
+            found = true
+            break
+          }
+        } catch (err) {
+          // Skip invalid/expired requests
+          continue
+        }
+      }
+
+      if (!found) {
+        throw new Error(
+          `Missing --rid and no matching request found for wallet '${name}'. ` +
+          `Available requests: ${allFiles.map(f => f.replace('.json', '')).join(', ')}`
+        )
+      }
+    }
+
     const result = await ingestSessionFromCiphertext({ name, rid, ciphertext })
-    console.log(JSON.stringify({ ok: true, ...result }, null, 2))
+
+    // Phase 4: Enhanced output with wallet address and verification info
+    console.log(JSON.stringify({
+      ok: true,
+      walletName: name,
+      walletAddress: result.walletAddress,
+      chainId: result.chainId,
+      chain: result.chain,
+      message: 'Session ingested successfully. Use "balances" command to check funds.'
+    }, null, 2))
     return
   }
 
   if (cmd === 'address') {
-    const walletAddress = await keytar.getPassword(SERVICE, `wallet:${name}`)
+    const walletAddress = await storage.get(`wallet:${name}`)
     if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${name}`)
     console.log(JSON.stringify({ ok: true, walletName: name, walletAddress }, null, 2))
     return
   }
 
   if (cmd === 'balances') {
-    const walletAddress = await keytar.getPassword(SERVICE, `wallet:${name}`)
+    const walletAddress = await storage.get(`wallet:${name}`)
     if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${name}`)
 
     const idxKey = process.env.SEQUENCE_INDEXER_ACCESS_KEY
     if (!idxKey) throw new Error('Missing SEQUENCE_INDEXER_ACCESS_KEY env var')
 
     const chainArg = getArg(args, '--chain')
-    const storedChain = await keytar.getPassword(SERVICE, `chain:${name}`)
+    const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(chainArg || storedChain || 'polygon')
 
     const res = await fetch(indexerUrl(), {
@@ -728,12 +791,12 @@ async function main() {
   if (cmd === 'config-update') {
     const broadcast = args.includes('--broadcast')
 
-    const walletAddress = await keytar.getPassword(SERVICE, `wallet:${name}`)
-    const explicitRaw = await keytar.getPassword(SERVICE, `explicitSession:${name}`)
-    const implicitPkRaw = await keytar.getPassword(SERVICE, `implicitPk:${name}`)
-    const implicitAttRaw = await keytar.getPassword(SERVICE, `implicitAttestation:${name}`)
-    const implicitSigRaw = await keytar.getPassword(SERVICE, `implicitIdentitySig:${name}`)
-    const implicitMetaRaw = await keytar.getPassword(SERVICE, `implicitMeta:${name}`)
+    const walletAddress = await storage.get(`wallet:${name}`)
+    const explicitRaw = await storage.get(`explicitSession:${name}`)
+    const implicitPkRaw = await storage.get(`implicitPk:${name}`)
+    const implicitAttRaw = await storage.get(`implicitAttestation:${name}`)
+    const implicitSigRaw = await storage.get(`implicitIdentitySig:${name}`)
+    const implicitMetaRaw = await storage.get(`implicitMeta:${name}`)
 
     if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${name}`)
     if (!explicitRaw) throw new Error(`Missing explicit session in Keychain: explicitSession:${name}`)
@@ -745,7 +808,7 @@ async function main() {
     const dappOrigin = process.env.SEQUENCE_DAPP_ORIGIN || process.env.SEQUENCE_ECOSYSTEM_CONNECTOR_URL || ''
     if (!dappOrigin) throw new Error('Missing SEQUENCE_DAPP_ORIGIN (should match the connector UI origin)')
 
-    const storedChain = await keytar.getPassword(SERVICE, `chain:${name}`)
+    const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(getArg(args, '--chain') || storedChain || 'polygon')
 
     const { DappClient, TransportMode, jsonRevivers } = await import('@0xsequence/dapp-client')
@@ -888,12 +951,12 @@ async function main() {
     broadcast,
     preferNativeFee
   }) => {
-    const walletAddress = await keytar.getPassword(SERVICE, `wallet:${walletName}`)
-    const explicitRaw = await keytar.getPassword(SERVICE, `explicitSession:${walletName}`)
-    const implicitPkRaw = await keytar.getPassword(SERVICE, `implicitPk:${walletName}`)
-    const implicitAttRaw = await keytar.getPassword(SERVICE, `implicitAttestation:${walletName}`)
-    const implicitSigRaw = await keytar.getPassword(SERVICE, `implicitIdentitySig:${walletName}`)
-    const implicitMetaRaw = await keytar.getPassword(SERVICE, `implicitMeta:${walletName}`)
+    const walletAddress = await storage.get(`wallet:${walletName}`)
+    const explicitRaw = await storage.get(`explicitSession:${walletName}`)
+    const implicitPkRaw = await storage.get(`implicitPk:${walletName}`)
+    const implicitAttRaw = await storage.get(`implicitAttestation:${walletName}`)
+    const implicitSigRaw = await storage.get(`implicitIdentitySig:${walletName}`)
+    const implicitMetaRaw = await storage.get(`implicitMeta:${walletName}`)
 
     if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${walletName}`)
     if (!explicitRaw) throw new Error(`Missing explicit session in Keychain: explicitSession:${walletName}`)
@@ -1072,7 +1135,7 @@ async function main() {
     const dappOrigin = process.env.SEQUENCE_DAPP_ORIGIN || process.env.SEQUENCE_ECOSYSTEM_CONNECTOR_URL || ''
     if (!dappOrigin) throw new Error('Missing SEQUENCE_DAPP_ORIGIN (should match the connector UI origin)')
 
-    const storedChain = await keytar.getPassword(SERVICE, `chain:${name}`)
+    const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(getArg(args, '--chain') || storedChain || 'polygon')
 
     const token = await resolveErc20BySymbol({ chainId: net.chainId, symbol })
@@ -1126,7 +1189,7 @@ async function main() {
     if (!to || !amount) throw new Error('Missing --to and/or --amount')
 
     // If --symbol is provided, resolve token address/decimals via token-directory for this chain.
-    const storedChain = await keytar.getPassword(SERVICE, `chain:${name}`)
+    const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(getArg(args, '--chain') || storedChain || 'polygon')
 
     if (symbol) {
@@ -1199,7 +1262,7 @@ async function main() {
     const dappOrigin = process.env.SEQUENCE_DAPP_ORIGIN || process.env.SEQUENCE_ECOSYSTEM_CONNECTOR_URL || ''
     if (!dappOrigin) throw new Error('Missing SEQUENCE_DAPP_ORIGIN (should match the connector UI origin)')
 
-    const storedChain = await keytar.getPassword(SERVICE, `chain:${name}`)
+    const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(getArg(args, '--chain') || storedChain || 'polygon')
     if (net.name !== 'polygon') throw new Error(`send-usdc is currently only supported on polygon (got ${net.name}). Use send-erc20 instead.`)
 
@@ -1252,12 +1315,12 @@ async function main() {
     const broadcast = args.includes('--broadcast')
     if (!to || !amount) throw new Error('Missing --to and/or --amount')
 
-    const walletAddress = await keytar.getPassword(SERVICE, `wallet:${name}`)
-    const explicitRaw = await keytar.getPassword(SERVICE, `explicitSession:${name}`)
-    const implicitPkRaw = await keytar.getPassword(SERVICE, `implicitPk:${name}`)
-    const implicitAttRaw = await keytar.getPassword(SERVICE, `implicitAttestation:${name}`)
-    const implicitSigRaw = await keytar.getPassword(SERVICE, `implicitIdentitySig:${name}`)
-    const implicitMetaRaw = await keytar.getPassword(SERVICE, `implicitMeta:${name}`)
+    const walletAddress = await storage.get(`wallet:${name}`)
+    const explicitRaw = await storage.get(`explicitSession:${name}`)
+    const implicitPkRaw = await storage.get(`implicitPk:${name}`)
+    const implicitAttRaw = await storage.get(`implicitAttestation:${name}`)
+    const implicitSigRaw = await storage.get(`implicitIdentitySig:${name}`)
+    const implicitMetaRaw = await storage.get(`implicitMeta:${name}`)
 
     if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${name}`)
     if (!explicitRaw) throw new Error(`Missing explicit session in Keychain: explicitSession:${name}`)
@@ -1269,7 +1332,7 @@ async function main() {
     const dappOrigin = process.env.SEQUENCE_DAPP_ORIGIN || process.env.SEQUENCE_ECOSYSTEM_CONNECTOR_URL || ''
     if (!dappOrigin) throw new Error('Missing SEQUENCE_DAPP_ORIGIN (should match the connector UI origin)')
 
-    const storedChain = await keytar.getPassword(SERVICE, `chain:${name}`)
+    const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(getArg(args, '--chain') || storedChain || 'polygon')
     const chainId = net.chainId
 

@@ -9,12 +9,14 @@ description: Headless Sequence Ecosystem Wallet (v3) for CLI/AI blockchain opera
 
 ## Prerequisites
 
-- **macOS Keychain** (credential storage)
+- **Credential Storage**: macOS Keychain (auto-detected) OR file-based (cross-platform)
 - **Node.js 20+**
 - **Installation**: Clone repository to any location
 - **CLI paths** (relative to repo root):
   - Sequence: `cli/sequence-eco/seq-eco.mjs`
   - Trails: `cli/trails/trails.mjs`
+
+> **Agent-Friendly**: Works in Linux/cloud environments with automatic file-based storage fallback
 
 ## Quick Start (3 Steps)
 
@@ -39,7 +41,7 @@ node cli/sequence-eco/seq-eco.mjs ingest-session \
 | Command | Purpose | Required Flags | Optional Flags |
 |---------|---------|----------------|----------------|
 | `create-request` | Generate auth link | `--name` | `--chain`, `--webhook` |
-| `ingest-session` | Store credentials | `--name`, `--rid`, `--ciphertext` | - |
+| `ingest-session` | Store credentials | `--name`, `--ciphertext` | `--rid` (auto-detects if omitted) |
 
 **Example: create-request**
 ```bash
@@ -50,11 +52,25 @@ node cli/sequence-eco/seq-eco.mjs create-request --name my-wallet --chain polygo
 
 **Example: ingest-session**
 ```bash
+# Method 1: With rid (traditional)
 node cli/sequence-eco/seq-eco.mjs ingest-session \
   --name my-wallet \
   --rid abc123... \
   --ciphertext 'eyJjaXB...'
-# Storage: macOS Keychain service 'openclaw.sequence-ecosystem'
+
+# Method 2: Auto-detect rid (agent-friendly, survives context loss)
+node cli/sequence-eco/seq-eco.mjs ingest-session \
+  --name my-wallet \
+  --ciphertext 'eyJjaXB...'
+
+# Method 3: Read ciphertext from file (handles large blobs)
+echo 'eyJjaXB...(long blob)...' > /tmp/session.txt
+node cli/sequence-eco/seq-eco.mjs ingest-session \
+  --name my-wallet \
+  --ciphertext @/tmp/session.txt
+
+# Output includes: walletAddress, chainId, chain for verification
+# Storage: Auto-detected (Keychain on macOS, encrypted file elsewhere)
 ```
 
 ### Query Operations
@@ -183,6 +199,8 @@ node cli/sequence-eco/seq-eco.mjs wallet-remove --name my-wallet --yes
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
+| `SEQ_ECO_STORAGE_BACKEND` | Storage backend selection | `auto` (keychain on macOS, file elsewhere) |
+| `SEQ_ECO_CREDENTIAL_FILE` | File storage location | `~/.openclaw/state/sequence-ecosystem/credentials.json` |
 | `SEQ_ECO_DEFAULT_WEBHOOK` | Auto-use webhook in create-request | `false` |
 | `SEQUENCE_NODES_URL` | Nodes gateway override | `https://nodes.sequence.app/{network}` |
 | `SEQUENCE_RELAYER_URL` | Relayer endpoint override | `https://{network}-relayer.sequence.app` |
@@ -265,6 +283,82 @@ node cli/sequence-eco/seq-eco.mjs wallet-remove --name my-wallet --yes
 - `implicitMeta:<name>` - Implicit session metadata
 - `wallet:<name>` - Wallet address
 - `chain:<name>` - Chain/network name
+
+## Agent-Friendly Features
+
+### 1. Cross-Platform Storage
+**Problem**: macOS Keychain blocks Linux/cloud agents
+**Solution**: Automatic file-based encrypted storage fallback
+
+```bash
+# Auto-detect (keychain on macOS, file on Linux/cloud)
+node seq-eco.mjs ingest-session --name my-wallet --ciphertext '...'
+
+# Force file-based storage (useful for Docker/CI)
+export SEQ_ECO_STORAGE_BACKEND=file
+node seq-eco.mjs ingest-session --name my-wallet --ciphertext '...'
+```
+
+**Storage Details**:
+- File location: `~/.openclaw/state/sequence-ecosystem/credentials.json`
+- Encryption: AES-256-GCM with auto-generated key
+- Encryption key: `~/.openclaw/state/sequence-ecosystem/.encryption-key`
+- Permissions: 0600 (owner read/write only)
+
+### 2. Stateless Ingestion (Optional --rid)
+**Problem**: Agents lose `rid` between context clears
+**Solution**: Auto-detect rid from pending requests
+
+```bash
+# Traditional (requires rid from create-request output)
+node seq-eco.mjs ingest-session --name my-wallet --rid abc123 --ciphertext '...'
+
+# Agent-friendly (automatically finds matching request)
+node seq-eco.mjs ingest-session --name my-wallet --ciphertext '...'
+# Output: "No --rid provided, attempting auto-detection..."
+#         "Found matching request: rid=abc123"
+```
+
+**How it works**: Searches `~/.openclaw/state/sequence-ecosystem/requests/` for matching wallet name
+
+### 3. File-Based Ciphertext Input
+**Problem**: Large ciphertext blobs exceed shell argument limits
+**Solution**: `@filename` syntax to read from file
+
+```bash
+# Write blob to file first
+echo 'eyJjaXB...(very long)...' > /tmp/blob.txt
+
+# Read from file (no shell limits)
+node seq-eco.mjs ingest-session \
+  --name my-wallet \
+  --ciphertext @/tmp/blob.txt
+```
+
+**Benefits**:
+- Handles arbitrarily large ciphertext blobs
+- Avoids shell escaping issues
+- Agent-safe (write-then-reference pattern)
+
+### 4. Immediate Verification
+**Problem**: Agents can't confirm ingestion success
+**Solution**: Enhanced output with wallet info
+
+```json
+{
+  "ok": true,
+  "walletName": "my-wallet",
+  "walletAddress": "0xba2e...",
+  "chainId": 137,
+  "chain": "polygon",
+  "message": "Session ingested successfully. Use 'balances' command to check funds."
+}
+```
+
+**Agent workflow**:
+1. Ingest session → see wallet address immediately
+2. Run `balances` to verify funds (optional)
+3. Proceed with confidence
 
 ## Advanced Features
 

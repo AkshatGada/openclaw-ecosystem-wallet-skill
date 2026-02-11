@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-import keytar from 'keytar'
 import { parseUnits } from 'viem'
 import { TrailsApi, TradeType } from '@0xtrails/api'
 import { Network } from '@0xsequence/wallet-primitives'
 import { resolveErc20BySymbol } from './token-directory.mjs'
+import { createStorage } from '../sequence-eco/storage-backend.mjs'
 
 const SERVICE = 'openclaw.sequence-ecosystem'
+
+// Global storage instance (initialized in main())
+let storage = null
 
 function installFetchLogger() {
   const enabled = ['1', 'true', 'yes'].includes(String(process.env.TRAILS_DEBUG_FETCH || '').toLowerCase())
@@ -122,12 +125,12 @@ async function getTokenConfig({ tokenMap, chainId, symbol, nativeSymbol }) {
 }
 
 async function createDappClient({ walletName, chainId }) {
-  const walletAddress = await keytar.getPassword(SERVICE, `wallet:${walletName}`)
-  const explicitRaw = await keytar.getPassword(SERVICE, `explicitSession:${walletName}`)
-  const implicitPkRaw = await keytar.getPassword(SERVICE, `implicitPk:${walletName}`)
-  const implicitAttRaw = await keytar.getPassword(SERVICE, `implicitAttestation:${walletName}`)
-  const implicitSigRaw = await keytar.getPassword(SERVICE, `implicitIdentitySig:${walletName}`)
-  const implicitMetaRaw = await keytar.getPassword(SERVICE, `implicitMeta:${walletName}`)
+  const walletAddress = await storage.get(`wallet:${walletName}`)
+  const explicitRaw = await storage.get(`explicitSession:${walletName}`)
+  const implicitPkRaw = await storage.get(`implicitPk:${walletName}`)
+  const implicitAttRaw = await storage.get(`implicitAttestation:${walletName}`)
+  const implicitSigRaw = await storage.get(`implicitIdentitySig:${walletName}`)
+  const implicitMetaRaw = await storage.get(`implicitMeta:${walletName}`)
 
   if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${walletName}`)
   if (!explicitRaw) throw new Error(`Missing explicit session in Keychain: explicitSession:${walletName}`)
@@ -238,6 +241,9 @@ function asTx({ to, data, value }) {
 }
 
 async function main() {
+  // Initialize storage backend
+  storage = await createStorage()
+
   const args = process.argv.slice(2)
   const cmd = args[0]
 
@@ -252,7 +258,7 @@ async function main() {
   const from = (getArg(args, '--from') || '').toUpperCase()
   const toSym = (getArg(args, '--to') || '').toUpperCase()
   const amount = getArg(args, '--amount')
-  const net = resolveNetwork(getArg(args, '--chain') || (await keytar.getPassword(SERVICE, `chain:${name}`)) || 'polygon')
+  const net = resolveNetwork(getArg(args, '--chain') || (await storage.get(`chain:${name}`)) || 'polygon')
   const slippage = Number(getArg(args, '--slippage') || '0.005')
   const broadcast = args.includes('--broadcast')
 
