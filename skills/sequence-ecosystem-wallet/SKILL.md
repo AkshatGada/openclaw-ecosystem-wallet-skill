@@ -7,136 +7,308 @@ description: Headless Sequence Ecosystem Wallet (v3) for CLI/AI blockchain opera
 
 **Headless blockchain wallet** for Polygon. One-time browser auth → CLI automation (transfers, swaps, balances) without popups.
 
-## Core Capabilities
+## Prerequisites
 
-- **Session Management**: Create encrypted session links, ingest credentials to macOS Keychain
-- **Balance Queries**: Multi-chain token balances via Sequence Indexer
-- **Token Transfers**: Native (POL) and ERC20 (USDC, USDT, etc.) by symbol or address
-- **DEX Swaps**: Trails intent-based swaps (exact-input only)
-- **Security**: Time-limited sessions with per-token spending caps
+- **macOS Keychain** (credential storage)
+- **Node.js 20+**
+- **Installation**: Clone repository to any location
+- **CLI paths** (relative to repo root):
+  - Sequence: `cli/sequence-eco/seq-eco.mjs`
+  - Trails: `cli/trails/trails.mjs`
 
-## Chain & Limitations
-
-- **Primary**: Polygon (137)
-- **Swaps**: Exact-input only (no exact-output)
-- **Storage**: macOS Keychain required
-- **Network**: `https://nodes.sequence.app/{network}` (fixed base URL)
-
-## Required Environment Variables
+## Quick Start (3 Steps)
 
 ```bash
-SEQUENCE_PROJECT_ACCESS_KEY          # Core: Required for most operations
-SEQUENCE_INDEXER_ACCESS_KEY          # For balance queries
-SEQUENCE_ECOSYSTEM_CONNECTOR_URL     # Your connector UI URL
-SEQUENCE_ECOSYSTEM_WALLET_URL        # Wallet URL (for swaps)
-SEQUENCE_DAPP_ORIGIN                 # Must match connector origin (for swaps)
-TRAILS_API_KEY                       # Defaults to SEQUENCE_PROJECT_ACCESS_KEY
-SEQ_ECO_DEFAULT_WEBHOOK=true         # Recommended: auto-callback via ngrok
-```
-
-## Command Reference
-
-### 1. Create Session Link
-```bash
+# 1. Create session link (generates encrypted auth URL)
 cd /path/to/openclaw-ecosystem-wallet-skill
-SEQUENCE_ECOSYSTEM_CONNECTOR_URL='<your-connector-url>' \
-  node cli/sequence-eco/seq-eco.mjs create-request --name <wallet-name> --chain polygon
-```
-**Output**: `rid` + `url`
-**Append to URL for limits**: `&tokenLimits=USDC:50,USDT:50&nativeLimit=100`
+node cli/sequence-eco/seq-eco.mjs create-request --name my-wallet --chain polygon
 
-### 2. Ingest Session (Store Credentials)
+# 2. Open URL in browser → approve wallet → copy encrypted ciphertext
+
+# 3. Ingest credentials (stores in Keychain)
+node cli/sequence-eco/seq-eco.mjs ingest-session \
+  --name my-wallet --rid <rid> --ciphertext '<encrypted-blob>'
+
+# ✅ Ready! Now use wallet without browser popups
+```
+
+## Commands by Category
+
+### Setup (One-Time)
+
+| Command | Purpose | Required Flags | Optional Flags |
+|---------|---------|----------------|----------------|
+| `create-request` | Generate auth link | `--name` | `--chain`, `--webhook` |
+| `ingest-session` | Store credentials | `--name`, `--rid`, `--ciphertext` | - |
+
+**Example: create-request**
+```bash
+node cli/sequence-eco/seq-eco.mjs create-request --name my-wallet --chain polygon
+# Output: { ok, rid, url }
+# Append limits to URL: &tokenLimits=USDC:50,USDT:50&nativeLimit=100
+```
+
+**Example: ingest-session**
 ```bash
 node cli/sequence-eco/seq-eco.mjs ingest-session \
-  --name <wallet-name> \
-  --rid <rid> \
-  --ciphertext "<encrypted-blob>"
+  --name my-wallet \
+  --rid abc123... \
+  --ciphertext 'eyJjaXB...'
+# Storage: macOS Keychain service 'openclaw.sequence-ecosystem'
 ```
-**Storage**: macOS Keychain (`openclaw.sequence-ecosystem`)
 
-### 3. Check Balances
+### Query Operations
+
+| Command | Purpose | Required Flags | Optional Flags | Env Required |
+|---------|---------|----------------|----------------|--------------|
+| `balances` | View token holdings | `--name` | `--chain` | `SEQUENCE_INDEXER_ACCESS_KEY` |
+| `address` | Get wallet address | `--name` | - | - |
+| `wallets` | List all wallets | - | - | - |
+
+**Example: balances**
 ```bash
 SEQUENCE_INDEXER_ACCESS_KEY='...' \
-  node cli/sequence-eco/seq-eco.mjs balances --name <wallet-name> --chain polygon
+  node cli/sequence-eco/seq-eco.mjs balances --name my-wallet --chain polygon
+# Output: JSON with native + ERC20 balances per chain
 ```
 
-### 4. Send Native Token (POL)
+**Example: wallets**
+```bash
+node cli/sequence-eco/seq-eco.mjs wallets
+# Output: { ok: true, wallets: [] }
+```
+
+### Token Operations
+
+| Command | Purpose | Required Flags | Optional Flags | Env Required |
+|---------|---------|----------------|----------------|--------------|
+| `send-native` | Send POL (native) | `--name`, `--to`, `--amount` | `--broadcast` | `SEQUENCE_PROJECT_ACCESS_KEY`, `SEQUENCE_DAPP_ORIGIN` |
+| `send-token` | Send ERC20 by symbol | `--name`, `--symbol`, `--to`, `--amount` | `--broadcast` | Same as above |
+| `send-erc20` | Send ERC20 by address | `--name`, `--token`, `--decimals`, `--to`, `--amount` | `--broadcast` | Same as above |
+
+**⚠️ Important**: Omit `--broadcast` for dry-run (simulation only). Add `--broadcast` to execute on blockchain.
+
+**Example: send-native (POL)**
 ```bash
 node cli/sequence-eco/seq-eco.mjs send-native \
-  --name <wallet-name> \
-  --to <address> \
-  --amount <pol-amount> \
+  --name my-wallet \
+  --to 0xRecipientAddress \
+  --amount 10 \
   --broadcast
+# Uses ValueForwarder contract: 0xABAAd93EeE2a569cF0632f39B10A9f5D734777ca
+# Output: { ok, txHash, explorerUrl }
 ```
-**Dry-run**: Omit `--broadcast`
 
-### 5. Send ERC20 by Symbol
+**Example: send-token (by symbol)**
 ```bash
 node cli/sequence-eco/seq-eco.mjs send-token \
-  --name <wallet-name> \
+  --name my-wallet \
   --symbol USDC \
-  --to <address> \
-  --amount <token-amount> \
+  --to 0xRecipientAddress \
+  --amount 50 \
   --broadcast
+# Auto-resolves USDC address via token-directory (cached 10min)
+# Output: { ok, txHash, explorerUrl }
 ```
 
-### 6. Send ERC20 by Address
+**Example: send-erc20 (by address)**
 ```bash
 node cli/sequence-eco/seq-eco.mjs send-erc20 \
-  --name <wallet-name> \
-  --token <contract-address> \
-  --decimals <decimals> \
-  --to <address> \
-  --amount <token-amount> \
+  --name my-wallet \
+  --token 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359 \
+  --decimals 6 \
+  --to 0xRecipientAddress \
+  --amount 50 \
   --broadcast
 ```
 
-### 7. Swap Tokens (Trails)
+**Aliases**: `send-pol` → `send-native`
+
+### DEX Swaps (Trails)
+
+| Command | Purpose | Required Flags | Optional Flags | Env Required |
+|---------|---------|----------------|----------------|--------------|
+| `swap` | Exact-input DEX swap | `--name`, `--from`, `--to`, `--amount` | `--broadcast`, `--chain`, `--slippage` | `TRAILS_API_KEY`, `SEQUENCE_ECOSYSTEM_WALLET_URL`, `SEQUENCE_DAPP_ORIGIN` |
+
+**Example: swap (USDC → USDT)**
 ```bash
 cd cli/trails
 node trails.mjs swap \
-  --name <wallet-name> \
+  --name my-wallet \
   --from USDC \
   --to USDT \
-  --amount <input-amount> \
+  --amount 10 \
+  --slippage 0.005 \
   --broadcast
-```
-**Note**: Exact-input only. Omit `--broadcast` for quote.
-
-### 8. List Wallets
-```bash
-node cli/sequence-eco/seq-eco.mjs wallets
+# Output: { depositTxHash, intentId, receipt, status, explorerUrl }
 ```
 
-### 9. Get Wallet Address
+**Token Symbols**:
+- Use `NATIVE`, `POL` for native token
+- Use `USDC`, `USDT`, `WETH` for ERC20
+- Default slippage: 0.5% (0.005)
+
+### Management
+
+| Command | Purpose | Required Flags | Warning |
+|---------|---------|----------------|---------|
+| `wallet-remove` | Delete wallet | `--name`, `--yes` | 🔴 Permanent deletion from Keychain |
+| `config-update` | Update session config | `--name` | ⚠️ Deprecated (bundled in SDK) |
+
+**Example: wallet-remove**
 ```bash
-node cli/sequence-eco/seq-eco.mjs address --name <wallet-name>
+node cli/sequence-eco/seq-eco.mjs wallet-remove --name my-wallet --yes
+# Deletes all Keychain entries for this wallet
 ```
 
-### 10. Remove Wallet
-```bash
-node cli/sequence-eco/seq-eco.mjs wallet-remove --name <wallet-name> --yes
-```
-**Warning**: Permanent deletion from Keychain.
+## Environment Variables
+
+### Required (Core Operations)
+
+| Variable | Purpose | Required For |
+|----------|---------|--------------|
+| `SEQUENCE_PROJECT_ACCESS_KEY` | Sequence project key | All transactions |
+| `SEQUENCE_DAPP_ORIGIN` | Dapp origin (must match connector) | All transactions |
+| `SEQUENCE_ECOSYSTEM_CONNECTOR_URL` | Connector UI URL | `create-request` |
+| `SEQUENCE_INDEXER_ACCESS_KEY` | Indexer access key | `balances` |
+
+### Required (Swaps Only)
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `TRAILS_API_KEY` | Trails API key | Falls back to `SEQUENCE_PROJECT_ACCESS_KEY` |
+| `SEQUENCE_ECOSYSTEM_WALLET_URL` | Wallet URL | `https://acme-wallet.ecosystem-demo.xyz` |
+
+### Optional (Defaults Available)
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `SEQ_ECO_DEFAULT_WEBHOOK` | Auto-use webhook in create-request | `false` |
+| `SEQUENCE_NODES_URL` | Nodes gateway override | `https://nodes.sequence.app/{network}` |
+| `SEQUENCE_RELAYER_URL` | Relayer endpoint override | `https://{network}-relayer.sequence.app` |
+| `SEQUENCE_KEYMACHINE_URL` | Keymachine endpoint override | `https://keymachine.sequence.app` |
+| `SEQUENCE_INDEXER_URL` | Indexer endpoint override | `https://indexer.sequence.app/rpc/...` |
+
+### Debug/Advanced
+
+| Variable | Purpose | Values |
+|----------|---------|--------|
+| `SEQ_ECO_DEBUG_FETCH` | Log all HTTP requests | `true`, `1`, `yes` |
+| `SEQ_ECO_FETCH_LOG_PATH` | Fetch log location | Default: `~/.openclaw/workspace/tmp/seq-eco-fetch.log` |
+| `SEQ_ECO_FEEOPTIONS_WORKAROUND` | Enable fee fallback | `true` (default), `false` |
+| `TRAILS_DEBUG_FETCH` | Log Trails HTTP requests | `true`, `1`, `yes` |
+| `TRAILS_TOKEN_MAP_JSON` | Override token mapping | JSON: `{"137":{"USDC":{"address":"0x...","decimals":6}}}` |
+| `TRAILS_API_HOSTNAME` | Custom Trails API host | - |
+
+## Troubleshooting
+
+| Issue | Solution |
+|-------|----------|
+| **Session expired** | Re-run `create-request` + `ingest-session` |
+| **Unknown token symbol** | Check token-directory cache: `~/.openclaw/state/sequence-ecosystem/token-directory/` |
+| **FeeOptions 400 error** | Set `SEQ_ECO_FEEOPTIONS_WORKAROUND=true` (enabled by default) |
+| **Webhook fails** | Ensure `ngrok` installed + authenticated |
+| **Balance shows 0** | Verify `SEQUENCE_INDEXER_ACCESS_KEY` is valid |
+| **DAPP_ORIGIN mismatch** | Must match connector URL exactly |
+| **Missing dependencies** | Run `npm install` in `cli/sequence-eco/` and `cli/trails/` |
 
 ## Key Concepts
 
-**Session Flow**:
-1. `create-request` → Browser auth → Encrypted ciphertext returned
-2. `ingest-session` → Decrypt & store in Keychain
-3. Commands use stored credentials (no browser needed)
+### Session Flow
+1. **create-request** → Browser auth → Encrypted ciphertext returned
+2. **ingest-session** → Decrypt & store in Keychain
+3. **Commands** use stored credentials (no browser needed)
 
-**Security**:
-- Per-token spending limits (set during session creation)
-- Time-limited sessions (auto-expire)
-- Credentials encrypted in macOS Keychain
-- Three-tier relayer fee fallback
+### Security Model
+- **Per-token spending limits** (set during session creation)
+- **Time-limited sessions** (auto-expire after deadline)
+- **Keychain encryption** (macOS OS-level security)
+- **Three-tier relayer fee fallback** (handles edge cases)
 
-**Token Resolution**:
-- Symbol → address via 0xsequence/token-directory (cached 10min)
-- Supports USDC, USDT, WETH, POL, others
+### Token Resolution
+- Symbol → address via [0xsequence/token-directory](https://github.com/0xsequence/token-directory)
+- Cached locally (10-min TTL)
+- Cache location: `~/.openclaw/state/sequence-ecosystem/token-directory/`
 
-**Output**:
-- All transactions return txHash + PolygonScan link
-- Swaps return: `depositTxHash`, `intentId`, receipt status
+### Transaction Output Format
 
+**Standard transactions** (send-native, send-token, send-erc20):
+```json
+{
+  "ok": true,
+  "txHash": "0x...",
+  "explorerUrl": "https://polygonscan.com/tx/0x..."
+}
+```
+
+**Swaps** (trails):
+```json
+{
+  "depositTxHash": "0x...",
+  "intentId": "...",
+  "receipt": { ... },
+  "status": "success",
+  "explorerUrl": "https://polygonscan.com/tx/0x..."
+}
+```
+
+### Keychain Storage
+
+**Service**: `openclaw.sequence-ecosystem`
+
+**Stored items per wallet**:
+- `explicitSession:<name>` - Full explicit session JSON
+- `sessionPk:<name>` - Explicit session private key
+- `implicitPk:<name>` - Implicit session private key
+- `implicitAttestation:<name>` - Implicit attestation object
+- `implicitIdentitySig:<name>` - Implicit identity signature
+- `implicitMeta:<name>` - Implicit session metadata
+- `wallet:<name>` - Wallet address
+- `chain:<name>` - Chain/network name
+
+## Chain Support
+
+| Chain | Status | Chain ID | Notes |
+|-------|--------|----------|-------|
+| **Polygon** | ✅ Primary | 137 | Fully tested |
+| Others | ⚠️ Experimental | - | Use `--chain` flag |
+
+## Advanced Features
+
+### Webhook Mode (Auto-Callback)
+
+```bash
+# Requires: ngrok installed + authenticated
+node cli/sequence-eco/seq-eco.mjs create-request --name my-wallet --webhook
+# → Starts local server + ngrok tunnel
+# → URL includes callbackUrl parameter
+# → Credentials auto-ingested after approval
+```
+
+### Debug Logging
+
+```bash
+# Enable fetch logging
+export SEQ_ECO_DEBUG_FETCH=true
+node cli/sequence-eco/seq-eco.mjs send-token ...
+
+# View logs
+tail ~/.openclaw/workspace/tmp/seq-eco-fetch.log
+```
+
+### Custom Token Mapping (Trails)
+
+```bash
+# Override token addresses
+export TRAILS_TOKEN_MAP_JSON='{"137":{"USDC":{"address":"0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359","decimals":6}}}'
+node trails.mjs swap --from USDC --to USDT --amount 10 --broadcast
+```
+
+## Notes
+
+- **Nodes URL constraint**: Must use base `https://nodes.sequence.app/{network}` (access key is separate)
+- **Exact-input only**: Trails swaps use exact-input semantics (specify input amount, receive output amount)
+- **ValueForwarder**: Native token sends use special contract `0xABAAd93EeE2a569cF0632f39B10A9f5D734777ca`
+- **Fee preference**: Commands prefer native token fees when available
+- **Session expiration check**: Validated before each transaction
+- **Token directory**: 10-minute cache TTL, auto-refreshes on expiry
