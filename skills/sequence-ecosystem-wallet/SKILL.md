@@ -266,13 +266,6 @@ node cli/sequence-eco/seq-eco.mjs wallet-remove --name my-wallet --yes
 - `wallet:<name>` - Wallet address
 - `chain:<name>` - Chain/network name
 
-## Chain Support
-
-| Chain | Status | Chain ID | Notes |
-|-------|--------|----------|-------|
-| **Polygon** | ✅ Primary | 137 | Fully tested |
-| Others | ⚠️ Experimental | - | Use `--chain` flag |
-
 ## Advanced Features
 
 ### Webhook Mode (Auto-Callback)
