@@ -9,6 +9,8 @@ import nacl from 'tweetnacl'
 import sealedbox from 'tweetnacl-sealedbox-js'
 
 import { Network } from '@0xsequence/wallet-primitives'
+import { SequenceIndexer } from '@0xsequence/indexer'
+import { networks } from '@0xsequence/network'
 import { resolveErc20BySymbol } from './token-directory.mjs'
 import { createStorage } from './storage-backend.mjs'
 
@@ -206,9 +208,13 @@ function resolveNetworkFromChain(raw) {
   return net
 }
 
-function indexerUrl() {
-  // Chain-agnostic Sequence indexer; response includes entries per chain.
-  return process.env.SEQUENCE_INDEXER_URL || 'https://indexer.sequence.app/rpc/Indexer/GetTokenBalancesSummary'
+function getIndexerUrl(chainId) {
+  // Chain-specific Sequence indexer URL
+  const network = networks[chainId]
+  if (!network) {
+    throw new Error(`Unsupported chain ID: ${chainId}`)
+  }
+  return `https://${network.name}-indexer.sequence.app`
 }
 
 function explorerTxBase(net) {
@@ -558,6 +564,12 @@ async function main() {
     url.searchParams.set('pub', pub)
     url.searchParams.set('chain', chain)
 
+    // Optional project access key (from flag or env)
+    const projectAccessKey = getArg(args, '--access-key') || process.env.SEQUENCE_PROJECT_ACCESS_KEY
+    if (projectAccessKey) {
+      url.searchParams.set('accessKey', projectAccessKey)
+    }
+
     const usdcTo = getArg(args, '--usdc-to')
     const usdcAmount = getArg(args, '--usdc-amount')
     if (usdcTo || usdcAmount) {
@@ -720,7 +732,7 @@ async function main() {
 
   if (cmd === 'balances') {
     const walletAddress = await storage.get(`wallet:${name}`)
-    if (!walletAddress) throw new Error(`Missing wallet address in Keychain: wallet:${name}`)
+    if (!walletAddress) throw new Error(`Missing wallet address: wallet:${name}`)
 
     const idxKey = process.env.SEQUENCE_INDEXER_ACCESS_KEY
     if (!idxKey) throw new Error('Missing SEQUENCE_INDEXER_ACCESS_KEY env var')
@@ -729,47 +741,22 @@ async function main() {
     const storedChain = await storage.get(`chain:${name}`)
     const net = resolveNetworkFromChain(chainArg || storedChain || 'polygon')
 
-    const res = await fetch(indexerUrl(), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Access-Key': idxKey
-      },
-      body: JSON.stringify({
-        // NOTE: omit chainID so the indexer returns results for all supported chains.
-        omitMetadata: false,
-        filter: { contractStatus: 'VERIFIED', accountAddresses: [walletAddress] }
-      })
+    // Use chain-specific indexer URL
+    const indexerUrl = getIndexerUrl(net.chainId)
+    const indexer = new SequenceIndexer(indexerUrl, idxKey)
+
+    // Use SDK method
+    const response = await indexer.getTokenBalances({
+      accountAddress: walletAddress,
+      includeMetadata: true,
     })
 
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new Error(`Indexer error: ${res.status} ${text}`)
-    }
-
-    const all = await res.json()
-
-    // Pick the chain entry from the multi-chain response (there is one entry per chainId).
-    const chainEntry =
-      all?.chains?.[String(net.chainId)] ||
-      all?.byChainId?.[String(net.chainId)] ||
-      (Array.isArray(all?.chains) ? all.chains.find((x) => String(x?.chainId || x?.chainID) === String(net.chainId)) : null) ||
-      (all?.balances || all?.nativeBalances ? all : null)
-
-    if (!chainEntry) {
-      console.log(JSON.stringify({ ok: true, walletName: name, walletAddress, chainId: net.chainId, chain: net.name, balances: [] }, null, 2))
-      return
-    }
-
+    // Transform to existing output format
     const nativeDecimals = net?.nativeCurrency?.decimals ?? 18
 
-    const native = (chainEntry.nativeBalances || []).map((b) => ({
-      type: 'native',
-      symbol: b.symbol || b.name || net?.nativeCurrency?.symbol || 'NATIVE',
-      balance: formatUnits(b.balance || '0', nativeDecimals)
-    }))
-
-    const erc20 = (chainEntry.balances || []).map((b) => ({
+    // SDK returns balances array directly
+    const native = []
+    const erc20 = (response.balances || []).map((b) => ({
       type: 'erc20',
       symbol: b.contractInfo?.symbol || 'ERC20',
       contractAddress: b.contractAddress,
